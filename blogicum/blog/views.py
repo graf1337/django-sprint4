@@ -13,25 +13,37 @@ User = get_user_model()
 POSTS_PER_PAGE = 10
 
 
-def public_filter():
-    return Q(
+def filter_published(queryset):
+    return queryset.filter(
         is_published=True,
         category__is_published=True,
         pub_date__lte=timezone.now(),
     )
 
 
-def posts():
-    return Post.objects.select_related(
-        'author', 'category', 'location',
-    ).annotate(comment_count=Count('comments')).order_by('-pub_date', '-pk')
+def with_comment_count(queryset):
+    return queryset.annotate(
+        comment_count=Count('comments'),
+    ).order_by(*Post._meta.ordering)
+
+
+def posts(queryset, *, published_only=True):
+    queryset = queryset.select_related('author', 'category', 'location')
+    if published_only:
+        queryset = filter_published(queryset)
+    return with_comment_count(queryset)
 
 
 def visible_post(request, post_id):
-    visibility = public_filter()
+    visible = Q(
+        pk__in=filter_published(Post.objects.all()).values('pk'),
+    )
     if request.user.is_authenticated:
-        visibility |= Q(author=request.user)
-    return get_object_or_404(posts().filter(visibility), pk=post_id)
+        visible |= Q(author=request.user)
+    return get_object_or_404(
+        posts(Post.objects.all(), published_only=False).filter(visible),
+        pk=post_id,
+    )
 
 
 def page(request, queryset):
@@ -40,7 +52,7 @@ def page(request, queryset):
 
 
 def index(request):
-    page_obj = page(request, posts().filter(public_filter()))
+    page_obj = page(request, posts(Post.objects.all()))
     return render(request, 'blog/index.html', {'page_obj': page_obj})
 
 
@@ -48,7 +60,7 @@ def category_posts(request, category_slug):
     category = get_object_or_404(
         Category, slug=category_slug, is_published=True,
     )
-    queryset = posts().filter(public_filter(), category=category)
+    queryset = posts(category.post_set.all())
     return render(request, 'blog/category.html', {
         'category': category, 'page_obj': page(request, queryset),
     })
@@ -56,9 +68,9 @@ def category_posts(request, category_slug):
 
 def profile(request, username):
     author = get_object_or_404(User, username=username)
-    queryset = posts().filter(author=author)
-    if request.user != author:
-        queryset = queryset.filter(public_filter())
+    queryset = posts(
+        author.post_set.all(), published_only=request.user != author,
+    )
     return render(request, 'blog/profile.html', {
         'profile': author, 'page_obj': page(request, queryset),
     })
@@ -85,14 +97,17 @@ def render_post(request, post, form):
 
 
 def post_detail(request, post_id):
-    return render_post(request, visible_post(request, post_id), CommentForm())
+    queryset = Post.objects.select_related('author', 'category', 'location')
+    post = get_object_or_404(queryset, pk=post_id)
+    if post.author_id != request.user.pk:
+        post = get_object_or_404(filter_published(queryset), pk=post_id)
+    return render_post(request, post, CommentForm())
 
 
 @login_required
 def create_post(request):
     form = PostForm(
-        request.POST if request.method == 'POST' else None,
-        request.FILES if request.method == 'POST' else None,
+        request.POST or None, request.FILES or None,
     )
     if form.is_valid():
         post = form.save(commit=False)
@@ -108,8 +123,7 @@ def edit_post(request, post_id):
     if post.author != request.user:
         return redirect('blog:post_detail', post_id=post.pk)
     form = PostForm(
-        request.POST if request.method == 'POST' else None,
-        request.FILES if request.method == 'POST' else None,
+        request.POST or None, request.FILES or None,
         instance=post,
     )
     if form.is_valid():

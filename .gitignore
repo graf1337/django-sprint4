@@ -150,3 +150,10 @@ media/
 
 sent_emails/
 
+
+# Local and generated directories
+static/
+static-dev/
+html/
+/blogicum/media/
+/blogicum/sent_emails/
